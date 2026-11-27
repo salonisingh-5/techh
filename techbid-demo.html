@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TechBid live bidding demo</title>
+<style>
+:root{--bg:#f4f6f9;--card:#fff;--ink:#0f1c2e;--line:#d5dbe4;--mute:#5b6778;--gold:#e0a800;--ok:#17803d;--bad:#b3261e;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d1522;--card:#16233a;--ink:#eef2f8;--line:#2a3a56;--mute:#9fb0c9;--gold:#f2c230;--ok:#4cc27a;--bad:#ff8a80;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0d1522;--card:#16233a;--ink:#eef2f8;--line:#2a3a56;--mute:#9fb0c9;--gold:#f2c230;--ok:#4cc27a;--bad:#ff8a80;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:980px;margin:0 auto;padding:16px}
+h1{font-size:1.3rem;margin:0 0 4px}h2{font-size:1.05rem;margin:0 0 10px}
+.note{background:var(--card);border:1px solid var(--gold);border-radius:10px;padding:10px 14px;margin:8px 0 16px;color:var(--mute);font-size:.92rem}
+.cols{display:grid;grid-template-columns:1fr;gap:12px}
+@media(min-width:760px){.cols{grid-template-columns:1fr 1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px}
+.lot{font-size:1.5rem;font-weight:700;margin:0}
+.bid{font-size:3rem;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
+.clock{font-size:2rem;font-weight:700;font-variant-numeric:tabular-nums}.clock.hot{color:var(--bad)}
+.mute{color:var(--mute);font-size:.9rem}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+button,input,select{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button{cursor:pointer;font-weight:600}button.go{background:var(--gold);border-color:var(--gold);color:#1a1400}
+button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+input{flex:1;min-width:0}
+.msg{min-height:1.5em;font-weight:600;margin:6px 0 0}.err{color:var(--bad)}.ok{color:var(--ok)}
+table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left}
+.wrapx{overflow-x:auto}
+#log{max-height:150px;overflow:auto;font-size:.88rem;color:var(--mute);padding-left:18px;margin:0}
+</style>
+</head>
+<body>
+<main>
+<h1>TechBid live bidding demo</h1>
+<p class="note">This is a practice version with a pretend server inside the page. Nothing is saved or sent anywhere. The real version works the same way, but with a Firebase server and a separate phone for each team.</p>
+
+<div class="card">
+  <p class="mute" id="status">Waiting for the organiser to start a lot</p>
+  <p class="lot" id="lotName">No lot yet</p>
+  <div class="bid" id="highBid">0</div>
+  <p class="mute" id="holder">No bids yet</p>
+  <div class="clock" id="clock">--:--</div>
+  <p class="mute" id="skew"></p>
+</div>
+
+<div class="cols">
+  <section>
+    <div class="card">
+      <h2>Team phone</h2>
+      <div class="row"><select id="teamSel" aria-label="Team"></select></div>
+      <p class="mute" id="teamInfo"></p>
+      <div class="row"><button data-add="50">+50</button><button data-add="100">+100</button><button data-add="200">+200</button></div>
+      <div class="row"><input id="custom" type="number" inputmode="numeric" placeholder="Your bid"><button id="bidBtn" class="go">Place bid</button></div>
+      <button id="rival">Make another team bid</button>
+      <p class="msg" id="msg"></p>
+    </div>
+    <div class="card"><h2>What just happened</h2><ol id="log" reversed></ol></div>
+  </section>
+  <section>
+    <div class="card">
+      <h2>Organiser page</h2>
+      <div class="row"><input id="lotIn" placeholder="Technology name" value="AI"><input id="baseIn" type="number" placeholder="Base price" value="300" style="max-width:120px"><input id="secsIn" type="number" placeholder="Seconds" value="30" style="max-width:100px"></div>
+      <div class="row"><button id="startBtn" class="go">Start lot</button><button id="closeBtn">Confirm sale</button><button id="cancelBtn">Cancel lot</button></div>
+      <p class="msg" id="orgMsg"></p>
+    </div>
+    <div class="card wrapx"><h2>Team balances</h2><table><thead><tr><th>Team</th><th>Credits</th><th>Technologies</th></tr></thead><tbody id="rows"></tbody></table></div>
+  </section>
+</div>
+</main>
+<script>
+const MAX_TECHS=3, MAX_BID=3000, WINDOW=5000, EXTEND=5000;
+const $=id=>document.getElementById(id);
+// Pretend server: the only place that decides what is valid, using its own clock.
+const teams={}; for(let i=1;i<=12;i++) teams["team"+String(i).padStart(2,"0")]={credits:10000,techs:[]};
+let S={status:"idle",lot:"",base:0,high:0,team:null,endsAt:0};
+const serverNow=()=>Date.now();
+// This phone's clock is deliberately wrong, then corrected by an estimated offset.
+const skew=(Math.random()<.5?-1:1)*(3000+Math.floor(Math.random()*6000));
+const phoneNow=()=>Date.now()+skew, offset=-skew;
+$("skew").textContent="This phone’s clock is "+Math.round(Math.abs(skew)/1000)+" seconds "+(skew>0?"fast":"slow")+". The countdown is corrected to the server’s clock.";
+function log(t){const li=document.createElement("li");li.textContent=t;$("log").prepend(li);}
+function bid(team,amount){
+  const t=teams[team];
+  if(S.status!=="live"||serverNow()>=S.endsAt) return "This lot has closed.";
+  if(amount<S.base) return "The bid must be at least "+S.base+".";
+  if(amount<=S.high) return "Outbid. The highest bid is now "+S.high+".";
+  if(amount>MAX_BID) return "No single bid can be above "+MAX_BID+" credits.";
+  if(amount>t.credits) return "Not enough credits. "+team+" has "+t.credits+".";
+  if(t.techs.length>=MAX_TECHS) return team+" already owns "+MAX_TECHS+" technologies.";
+  S.high=amount;S.team=team;
+  if(S.endsAt-serverNow()<WINDOW){S.endsAt+=EXTEND;log("Bid in the last 5 seconds: timer extended by 5 seconds.");}
+  log(team+" bid "+amount+".");
+  return null;
+}
+for(const k in teams){const o=document.createElement("option");o.value=o.textContent=k;$("teamSel").appendChild(o);}
+const me=()=>$("teamSel").value;
+function doBid(a){a=Math.floor(Number(a));const m=$("msg");if(!a){m.className="msg err";m.textContent="Enter a bid amount.";return;}
+  const e=bid(me(),a);m.className="msg "+(e?"err":"ok");m.textContent=e||"You are the highest bidder at "+a+".";}
+$("bidBtn").onclick=()=>doBid($("custom").value);
+document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>doBid(S.high+Number(b.dataset.add)));
+$("rival").onclick=()=>{
+  const c=Object.keys(teams).filter(k=>k!==me()&&teams[k].techs.length<MAX_TECHS);
+  const k=c[Math.floor(Math.random()*c.length)], a=Math.max(S.base,S.high+50+Math.floor(Math.random()*3)*50);
+  const e=bid(k,a); if(e) log("Rival attempt failed: "+e);
+};
+$("startBtn").onclick=()=>{const lot=$("lotIn").value.trim(),base=Number($("baseIn").value),secs=Number($("secsIn").value)||30;
+  if(!lot||!base){$("orgMsg").className="msg err";$("orgMsg").textContent="Enter a technology name and a base price.";return;}
+  S={status:"live",lot,base,high:0,team:null,endsAt:serverNow()+secs*1000};log("Lot started: "+lot+", base price "+base+".");$("orgMsg").className="msg ok";$("orgMsg").textContent="Lot started.";};
+$("closeBtn").onclick=()=>{const m=$("orgMsg");
+  if(S.status!=="live"){m.className="msg err";m.textContent="No live lot.";return;}
+  if(serverNow()<S.endsAt){m.className="msg err";m.textContent="The timer has not finished.";return;}
+  if(S.team){teams[S.team].credits-=S.high;teams[S.team].techs.push(S.lot);log("Sold: "+S.lot+" to "+S.team+" for "+S.high+".");}else log("No bids. "+S.lot+" is unsold.");
+  S.status="sold";m.className="msg ok";m.textContent="Sale confirmed. Credits deducted once, by the organiser only.";};
+$("cancelBtn").onclick=()=>{S={status:"idle",lot:"",base:0,high:0,team:null,endsAt:0};log("Lot cancelled.");};
+const fmt=ms=>{const s=Math.max(0,Math.ceil(ms/1000));return String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0");};
+function render(){
+  const live=S.status==="live", left=live?S.endsAt-(phoneNow()+offset):0;
+  $("status").textContent={live:"Lot is live",sold:"Sold",idle:"Waiting for the organiser to start a lot"}[S.status];
+  $("lotName").textContent=S.lot||"No lot yet";$("highBid").textContent=S.high;
+  $("holder").textContent=S.team?"Highest bidder: "+S.team:(live?"No bids yet. Base price "+S.base:"No bids yet");
+  $("clock").textContent=live?fmt(left):"--:--";$("clock").className="clock"+(live&&left<=10000?" hot":"");
+  const open=live&&left>0;$("bidBtn").disabled=!open;$("rival").disabled=!open;document.querySelectorAll("[data-add]").forEach(b=>b.disabled=!open);
+  const t=teams[me()];$("teamInfo").textContent=me()+": "+t.credits+" credits, "+t.techs.length+" of "+MAX_TECHS+" technologies";
+  $("rows").innerHTML="";for(const k in teams){const tr=document.createElement("tr");[k,teams[k].credits,teams[k].techs.join(", ")||"none"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});$("rows").appendChild(tr);}
+}
+setInterval(render,200);render();
+</script>
+</body>
+</html>
